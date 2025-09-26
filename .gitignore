@@ -1,0 +1,12 @@
+**/node_modules/** 
+# Ignore env files
+.env
+**/.env
+**/*.env
+*.env
+backend/.env
+frontend/.env
+# IDE folders
+.idea/
+.vscode/ 
+gcp-poc*

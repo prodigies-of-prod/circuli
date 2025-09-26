@@ -1,0 +1,91 @@
+name: Backend Deploy to GCP
+
+on:
+  push:
+    branches: [ main ]
+
+env:
+  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  REGION: ${{ secrets.GCP_REGION }}
+  REPOSITORY: ${{ secrets.GCP_ARTIFACT_REPO }}
+  IMAGE_NAME: backend
+  IMAGE_TAG: ${{ github.sha }}
+  GAR_HOST: ${{ secrets.GCP_REGION }}-docker.pkg.dev
+  SERVICE_ACCOUNT_EMAIL: ${{ secrets.GCP_SA_EMAIL }}
+
+jobs:
+  build-and-push:
+    name: Build and Push Docker Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode SA key (base64 -> JSON env)
+        run: |
+          echo "GCP_SA_JSON<<EOF" >> $GITHUB_ENV
+          echo "${{ secrets.GCP_SA_KEY_JSON }}" | base64 -d >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Authenticate to Google Cloud (Service Account JSON)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ env.GCP_SA_JSON }}
+
+      - name: Configure gcloud project
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker $GAR_HOST --quiet
+
+      - name: Build Docker image
+        working-directory: backend
+        run: |
+          docker build -t $GAR_HOST/$PROJECT_ID/$REPOSITORY/$IMAGE_NAME:$IMAGE_TAG -f Dockerfile .
+
+      - name: Push Docker image
+        run: |
+          docker push $GAR_HOST/$PROJECT_ID/$REPOSITORY/$IMAGE_NAME:$IMAGE_TAG
+
+      - name: Set image output
+        id: image
+        run: echo "image=$GAR_HOST/$PROJECT_ID/$REPOSITORY/$IMAGE_NAME:$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+  deploy-cloudrun:
+    name: Deploy to Cloud Run
+    runs-on: ubuntu-latest
+    needs: [ build-and-push ]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode SA key (base64 -> JSON env)
+        run: |
+          echo "GCP_SA_JSON<<EOF" >> $GITHUB_ENV
+          echo "${{ secrets.GCP_SA_KEY_JSON }}" | base64 -d >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Authenticate to Google Cloud (Service Account JSON)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ env.GCP_SA_JSON }}
+
+      - name: Configure gcloud project
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Deploy
+        env:
+          IMAGE_URI: ${{ env.GAR_HOST }}/${{ env.PROJECT_ID }}/${{ env.REPOSITORY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+        run: |
+          gcloud run deploy backend \
+            --image "$IMAGE_URI" \
+            --region "$REGION" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 3001
